@@ -1,0 +1,81 @@
+# Atriarch fork build: compile the plugin FROM THIS AUDITED SOURCE and publish
+# the jar to Nexus maven-releases. We never install upstream-released jars
+# (supply-chain rule after the trivy-action tag hijack); the SonarQube pod's
+# initContainer pulls the pinned version this workflow publishes.
+#
+# Published coordinates:
+#   org/atriarch/sonarqube/<artifact>/<upstreamVer>-atriarch.<run#>/<artifact>-<ver>.jar
+#
+# Runner notes: ARC pods are non-root and minimal — the build runs inside a
+# pinned maven container (docker is available), never via setup-java.
+
+name: build-plugin
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+env:
+  ARTIFACT_ID: sonar-cxx-plugin
+  JAR_GLOB: sonar-cxx-plugin/target/sonar-cxx-plugin-*.jar
+  MAVEN_IMAGE: maven:3.9.9-eclipse-temurin-17
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: [self-hosted, Linux, X64, amd64, arc-amd64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # EDR-013: fail loudly on missing config, no fallbacks.
+      - name: Validate configuration
+        env:
+          NEXUS_USER: ${{ secrets.NUGET_USERNAME }}
+          NEXUS_PASS: ${{ secrets.NUGET_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail=0
+          [ -n "${NEXUS_USER}" ] || { echo "::error::Configuration error: org secret 'NUGET_USERNAME' is missing."; fail=1; }
+          [ -n "${NEXUS_PASS}" ] || { echo "::error::Configuration error: org secret 'NUGET_PASSWORD' is missing."; fail=1; }
+          [ "$fail" -eq 0 ]
+
+      - name: Build in maven container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e HOME=/ws \
+            -v "${PWD}:/ws" -w /ws \
+            "${MAVEN_IMAGE}" \
+            bash -c "mvn -B -DskipTests -Dmaven.repo.local=/ws/.m2repo package \
+                     && mvn -q -Dmaven.repo.local=/ws/.m2repo help:evaluate -Dexpression=project.version -DforceStdout > /ws/.project-version"
+          echo "Upstream version: $(cat .project-version)"
+
+      - name: Publish to Nexus maven-releases
+        env:
+          NEXUS_USER: ${{ secrets.NUGET_USERNAME }}
+          NEXUS_PASS: ${{ secrets.NUGET_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          UPSTREAM="$(tr -d '[:space:]' < .project-version)"
+          VERSION="${UPSTREAM%-SNAPSHOT}-atriarch.${GITHUB_RUN_NUMBER}"
+          JAR="$(ls ${JAR_GLOB} | head -n1)"
+          [ -f "${JAR}" ] || { echo "::error::built jar not found (${JAR_GLOB})"; exit 1; }
+          URL="https://nexus.atriarch.systems/repository/maven-releases/org/atriarch/sonarqube/${ARTIFACT_ID}/${VERSION}/${ARTIFACT_ID}-${VERSION}.jar"
+          curl --fail -sS -u "${NEXUS_USER}:${NEXUS_PASS}" -T "${JAR}" "${URL}"
+          echo "Published ${VERSION}"
+          {
+            echo "### Plugin published"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Artifact | \`${ARTIFACT_ID}\` |"
+            echo "| Version | \`${VERSION}\` |"
+            echo "| Jar | \`$(basename "${JAR}")\` ($(du -h "${JAR}" | cut -f1)) |"
+          } >> "$GITHUB_STEP_SUMMARY"
