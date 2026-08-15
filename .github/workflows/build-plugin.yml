@@ -19,7 +19,8 @@ on:
 env:
   ARTIFACT_ID: sonar-cxx-plugin
   JAR_GLOB: sonar-cxx-plugin/target/sonar-cxx-plugin-*.jar
-  MAVEN_IMAGE: maven:3.9.9-eclipse-temurin-17
+  # temurin-21: sslr-core compiles with --release 21.
+  MAVEN_IMAGE: maven:3.9.9-eclipse-temurin-21
 
 permissions:
   contents: read
