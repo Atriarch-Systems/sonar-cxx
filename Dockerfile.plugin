@@ -1,0 +1,13 @@
+# Builds the plugin from this repository's source. The image only carries the
+# jar: SonarQube's init container copies it out of /plugins.
+# temurin-21: sslr-core compiles with --release 21.
+FROM maven:3.9.9-eclipse-temurin-21@sha256:3a4ab3276a087bf276f79cae96b1af04f53731bec53fb2e651aca79e4b10211e AS build
+WORKDIR /src
+COPY . .
+RUN mvn -B -ntp -DskipTests package
+# Fail if the build ever produces no jar, or more than one.
+RUN set -eu; set -- sonar-cxx-plugin/target/sonar-cxx-plugin-*.jar; [ "$#" -eq 1 ]; [ -f "$1" ]; mkdir /plugins; cp "$1" /plugins/; ls -l /plugins
+
+FROM busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+COPY --from=build /plugins /plugins
+USER 1000:1000
